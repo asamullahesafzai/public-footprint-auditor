@@ -58,11 +58,4 @@ source venv/bin/activate
 
 
 3. Install Dependencies
-
 pip install -r requirements.txt
-
-
-```bash
-git add README.md
-git commit -m "Add professional README.md"
-git push
