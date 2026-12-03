@@ -39,3 +39,30 @@ public-footprint-auditor/
 ├── README.md           # Project documentation
 ├── .gitignore          # Excludes local reports and cache files
 └── results/            # Auto-generated JSON & HTML reports (ignored by Git)
+
+
+⚙️ Installation & Setup
+1. Clone the Repository
+
+git clone [https://github.com/asamullahesafzai/public-footprint-auditor.git](https://github.com/asamullahesafzai/public-footprint-auditor.git)
+cd public-footprint-auditor
+
+2. (Optional) Create a Virtual Environment
+python -m venv venv
+
+# Windows:
+venv\Scripts\activate
+
+# Kali Linux / macOS:
+source venv/bin/activate
+
+
+3. Install Dependencies
+
+pip install -r requirements.txt
+
+
+```bash
+git add README.md
+git commit -m "Add professional README.md"
+git push
