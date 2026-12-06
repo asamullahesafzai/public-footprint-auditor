@@ -1,4 +1,4 @@
-import html
+﻿import html
 import json
 import os
 import re
@@ -12,7 +12,7 @@ from PIL import Image
 import requests
 
 # ==========================================
-# INSTAGRAM-INTEL PRO v2.1
+ # PUBLIC FOOTPRINT AUDITOR v2.1
 # Developer: ASAMULLAH ESAFZAI
 # Authorized public & own-account analysis
 # ==========================================
@@ -48,7 +48,7 @@ def banner():
   | || |\  |___) || |
  |___|_| \_|____/ |_|
 
-    INSTAGRAM-INTEL PRO v2.1
+    PUBLIC FOOTPRINT AUDITOR v2.1
     """
         + RESET
     )
@@ -133,7 +133,7 @@ def username_hunter():
 
 
 def profile_analyzer():
-    username = input("\nInstagram username: ").strip()
+    username = input("\nPublic profile username: ").strip()
 
     if not re.fullmatch(r"[A-Za-z0-9._]{1,30}", username):
         print(RED + "Invalid username." + RESET)
@@ -410,7 +410,7 @@ def report_generator():
 <html>
 <head>
 <meta charset="UTF-8">
-<title>Instagram Intel Pro Report</title>
+<title>Public Footprint Auditor Report</title>
 <style>
 body { background:#101820; color:#e5e7eb; font-family:Arial; padding:30px; }
 h1,h3 { color:#32d583; }
@@ -418,7 +418,7 @@ pre { background:#1f2937; padding:15px; border-radius:8px; white-space:pre-wrap;
 </style>
 </head>
 <body>
-<h1>INSTAGRAM-INTEL PRO v2.1</h1>
+<h1>PUBLIC FOOTPRINT AUDITOR v2.1</h1>
 <h2>Developer: ASAMULLAH ESAFZAI</h2>
 """
         + "".join(rows)
@@ -449,7 +449,7 @@ def main():
             CYAN
             + """
     [01] Username Footprint Hunter
-    [02] Instagram Profile Reference
+    [02] Public Profile Reference
     [03] Authorized Contact Auditor
     [04] Image Metadata Analyzer
     [05] Personal Privacy Auditor
@@ -492,3 +492,5 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         print("\nProgram stopped.")
         sys.exit(0)
+
+
