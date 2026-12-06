@@ -32,7 +32,7 @@ os.makedirs(RESULT_DIR, exist_ok=True)
 
 session = requests.Session()
 session.headers.update({
-    "User-Agent": "InstagramIntelPro/2.1 (Authorized Research)"
+    "User-Agent": "PublicFootprintAuditor/2.1 (Authorized Research)"
 })
 
 
@@ -492,5 +492,6 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         print("\nProgram stopped.")
         sys.exit(0)
+
 
 
