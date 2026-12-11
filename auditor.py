@@ -1,18 +1,21 @@
 import html
+import ipaddress
 import json
 import os
 import re
+import socket
 import sys
+import tempfile
 import webbrowser
 from datetime import datetime
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from bs4 import BeautifulSoup
 from PIL import Image
 import requests
 
 # ==========================================
-# INSTAGRAM-INTEL PRO v2.1
+# PUBLIC FOOTPRINT AUDITOR v2.1
 # Developer: ASAMULLAH ESAFZAI
 # Authorized public & own-account analysis
 # ==========================================
@@ -28,27 +31,154 @@ RESULT_DIR = os.path.join(BASE_DIR, "results")
 REPORT_JSON = os.path.join(RESULT_DIR, "intel_report.json")
 REPORT_HTML = os.path.join(RESULT_DIR, "intel_report.html")
 
-os.makedirs(RESULT_DIR, exist_ok=True)
+try:
+    os.makedirs(RESULT_DIR, exist_ok=True)
+except OSError as error:
+    print(
+        RED + f"[-] Could not create results folder: {error}" + RESET,
+        file=sys.stderr,
+    )
+
+ALLOWED_SCHEMES = ("http", "https")
+MAX_URLS = 5
+MAX_REDIRECTS = 3
+MAX_RESPONSE_BYTES = 1024 * 1024
 
 session = requests.Session()
 session.headers.update({
-    "User-Agent": "InstagramIntelPro/2.1 (Authorized Research)"
+    "User-Agent": "PublicFootprintAuditor/2.1 (Authorized Research)"
 })
 
 
+class UnsafeURLError(ValueError):
+    """Raised when a URL points outside the public internet."""
+
+
+def _resolved_addresses(hostname, port):
+    try:
+        infos = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as error:
+        raise UnsafeURLError(f"could not resolve host ({error})") from error
+
+    addresses = [info[4][0] for info in infos if info[4]]
+    if not addresses:
+        raise UnsafeURLError("host has no usable address")
+    return addresses
+
+
+def _is_public_address(ip_text):
+    try:
+        ip = ipaddress.ip_address(ip_text.split("%", 1)[0])
+    except ValueError:
+        return False
+
+    return not (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_multicast
+        or ip.is_unspecified
+    )
+
+
+def validate_public_url(url):
+    """Reject URLs that resolve to loopback, private, or reserved ranges."""
+    parsed = urlparse(url)
+
+    if parsed.scheme not in ALLOWED_SCHEMES or not parsed.hostname:
+        raise UnsafeURLError("URL must start with http:// or https://")
+
+    if parsed.username or parsed.password:
+        raise UnsafeURLError("URLs with embedded credentials are not allowed")
+
+    try:
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    except ValueError as error:
+        raise UnsafeURLError(f"invalid port ({error})") from error
+
+    for address in _resolved_addresses(parsed.hostname, port):
+        if not _is_public_address(address):
+            raise UnsafeURLError(
+                f"host reaches a non-public address ({address})"
+            )
+
+    return parsed
+
+
+def fetch_public_url(url):
+    """Fetch a URL while re-checking every redirect hop against SSRF rules."""
+    current = url
+
+    for hop in range(MAX_REDIRECTS + 1):
+        validate_public_url(current)
+
+        response = session.get(
+            current, timeout=10, allow_redirects=False, stream=True
+        )
+
+        if not response.is_redirect:
+            return response, current
+
+        location = response.headers.get("Location")
+        response.close()
+
+        if not location:
+            raise UnsafeURLError("redirect without a Location header")
+
+        if hop >= MAX_REDIRECTS:
+            raise UnsafeURLError("too many redirects")
+
+        current = urljoin(current, location)
+
+    raise UnsafeURLError("too many redirects")
+
+
+def _atomic_write(path, text):
+    """Write text to path atomically through a temp file in the same folder."""
+    directory = os.path.dirname(os.path.abspath(path))
+    tmp_path = None
+
+    try:
+        os.makedirs(directory, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(
+            dir=directory, prefix=".tmp-", suffix=".part"
+        )
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+
+        os.replace(tmp_path, path)
+        tmp_path = None
+        return True
+
+    except (OSError, ValueError) as error:
+        print(
+            RED + f"[-] Could not write {path}: {error}" + RESET,
+            file=sys.stderr,
+        )
+        return False
+
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
+
 def banner():
-    os.system("cls" if os.name == "nt" else "clear")
+    if sys.stdout.isatty():
+        sys.stdout.write("\033[2J\033[H")
+        sys.stdout.flush()
 
     print(
         GREEN
         + r"""
-  ___ _   _ ____ _____
- |_ _| \ | / ___|_   _|
-  | ||  \| \___ \ | |
-  | || |\  |___) || |
- |___|_| \_|____/ |_|
-
-    INSTAGRAM-INTEL PRO v2.1
+    +-----------------------------------------------+
+    |       PUBLIC FOOTPRINT AUDITOR  v2.1          |
+    +-----------------------------------------------+
     """
         + RESET
     )
@@ -90,10 +220,13 @@ def save_result(category, data):
 
     results.append(entry)
 
-    with open(REPORT_JSON, "w", encoding="utf-8") as f:
-        json.dump(results, f, indent=4, ensure_ascii=False)
-
-    print(GREEN + "\n[+] Result saved!" + RESET)
+    if _atomic_write(REPORT_JSON, json.dumps(results, indent=4, ensure_ascii=False)):
+        print(GREEN + "\n[+] Result saved!" + RESET)
+    else:
+        print(
+            YELLOW + "[-] Result kept in memory only." + RESET,
+            file=sys.stderr,
+        )
 
 
 # ==========================================
@@ -187,12 +320,17 @@ information about other people.
         print(RED + "Authorization required." + RESET)
         return
 
-    urls = input(
+    raw_input = input(
         "\nEnter authorized website URLs separated by commas:\n"
-    ).split(",")
+    )
+    urls = [item.strip() for item in raw_input.split(",") if item.strip()]
 
-    if len(urls) > 5:
-        print(RED + "Maximum 5 URLs per scan." + RESET)
+    if not urls:
+        print(RED + "No URLs provided." + RESET)
+        return
+
+    if len(urls) > MAX_URLS:
+        print(RED + f"Maximum {MAX_URLS} URLs per scan." + RESET)
         return
 
     email_pattern = re.compile(
@@ -205,59 +343,63 @@ information about other people.
 
     findings = []
 
-    for raw_url in urls:
-        url = raw_url.strip()
+    for url in urls:
         parsed = urlparse(url)
 
-        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        if parsed.scheme not in ALLOWED_SCHEMES or not parsed.hostname:
             print(RED + f"Invalid URL: {url}" + RESET)
             continue
 
         try:
-            response = session.get(
-                url, timeout=10, allow_redirects=True, stream=True
-            )
+            response, final_url = fetch_public_url(url)
+        except UnsafeURLError as error:
+            print(RED + f"Blocked {url}: {error}" + RESET)
+            continue
+        except requests.RequestException as error:
+            print(RED + f"Request failed: {error}" + RESET)
+            continue
+
+        try:
             response.raw.decode_content = True
 
             content_type = response.headers.get("Content-Type", "")
             if "text/html" not in content_type.lower():
-                print(YELLOW + f"Skipped non-HTML: {url}" + RESET)
-                response.close()
+                print(YELLOW + f"Skipped non-HTML: {final_url}" + RESET)
                 continue
 
-            content = response.raw.read(1024 * 1024 + 1)
-            response.close()
+            content = response.raw.read(MAX_RESPONSE_BYTES + 1)
+            status_code = response.status_code
 
-            if len(content) > 1024 * 1024:
+            if len(content) > MAX_RESPONSE_BYTES:
                 print(YELLOW + "Page too large; skipped." + RESET)
                 continue
+        finally:
+            response.close()
 
-            soup = BeautifulSoup(content, "html.parser")
-            for tag in soup(["script", "style", "noscript"]):
-                tag.decompose()
+        soup = BeautifulSoup(content, "html.parser")
+        for tag in soup(["script", "style", "noscript"]):
+            tag.decompose()
 
-            text = soup.get_text(" ", strip=True)
-            emails = sorted(set(email_pattern.findall(text)))
-            phones = sorted(
-                set(p.strip() for p in phone_pattern.findall(text))
-            )
+        text = soup.get_text(" ", strip=True)
+        emails = sorted(set(email_pattern.findall(text)))
+        phones = sorted(
+            set(p.strip() for p in phone_pattern.findall(text))
+        )
 
-            item = {
-                "url": url,
-                "status_code": response.status_code,
-                "emails": emails,
-                "phone_candidates": phones,
-            }
+        item = {
+            "url": url,
+            "final_url": final_url,
+            "status_code": status_code,
+            "emails": emails,
+            "phone_candidates": phones,
+        }
 
-            findings.append(item)
+        findings.append(item)
 
-            print(GREEN + f"\n[+] Scanned: {url}" + RESET)
-            print("Status:", response.status_code)
-            print("Emails:", emails)
-            print("Phone candidates:", phones)
-
-        except requests.RequestException as error:
-            print(RED + f"Request failed: {error}" + RESET)
+        print(GREEN + f"\n[+] Scanned: {final_url}" + RESET)
+        print("Status:", status_code)
+        print("Emails:", emails)
+        print("Phone candidates:", phones)
 
     save_result("authorized_contact_audit", findings)
 
@@ -349,22 +491,39 @@ def own_export_summary():
         print(RED + "Folder not found." + RESET)
         return
 
+    root_dir = os.path.realpath(folder)
     json_files = []
     total_size = 0
 
-    for root, _, files in os.walk(folder):
+    for root, dirs, files in os.walk(root_dir, followlinks=False):
+        dirs[:] = [
+            name
+            for name in dirs
+            if not os.path.islink(os.path.join(root, name))
+        ]
+
         for fname in files:
-            if fname.lower().endswith(".json"):
-                full_path = os.path.join(root, fname)
-                try:
-                    size = os.path.getsize(full_path)
-                    total_size += size
-                    json_files.append(os.path.relpath(full_path, folder))
-                except OSError:
+            if not fname.lower().endswith(".json"):
+                continue
+
+            full_path = os.path.join(root, fname)
+
+            if os.path.islink(full_path):
+                continue
+
+            try:
+                real_path = os.path.realpath(full_path)
+                if os.path.commonpath([root_dir, real_path]) != root_dir:
                     continue
 
+                size = os.path.getsize(real_path)
+                total_size += size
+                json_files.append(os.path.relpath(real_path, root_dir))
+            except (OSError, ValueError):
+                continue
+
     summary = {
-        "folder": folder,
+        "folder": root_dir,
         "json_file_count": len(json_files),
         "total_json_bytes": total_size,
         "sample_files": json_files[:20],
@@ -389,8 +548,9 @@ def report_generator():
         print(YELLOW + "No results available." + RESET)
         return
 
-    with open(REPORT_JSON, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=4, ensure_ascii=False)
+    json_ok = _atomic_write(
+        REPORT_JSON, json.dumps(data, indent=4, ensure_ascii=False)
+    )
 
     rows = []
     for item in data:
@@ -410,7 +570,7 @@ def report_generator():
 <html>
 <head>
 <meta charset="UTF-8">
-<title>Instagram Intel Pro Report</title>
+<title>Public Footprint Auditor Report</title>
 <style>
 body { background:#101820; color:#e5e7eb; font-family:Arial; padding:30px; }
 h1,h3 { color:#32d583; }
@@ -418,7 +578,7 @@ pre { background:#1f2937; padding:15px; border-radius:8px; white-space:pre-wrap;
 </style>
 </head>
 <body>
-<h1>INSTAGRAM-INTEL PRO v2.1</h1>
+<h1>PUBLIC FOOTPRINT AUDITOR v2.1</h1>
 <h2>Developer: ASAMULLAH ESAFZAI</h2>
 """
         + "".join(rows)
@@ -427,13 +587,14 @@ pre { background:#1f2937; padding:15px; border-radius:8px; white-space:pre-wrap;
 </html>"""
     )
 
-    with open(REPORT_HTML, "w", encoding="utf-8") as f:
-        f.write(html_content)
+    html_ok = _atomic_write(REPORT_HTML, html_content)
 
-    print(GREEN + "\n[+] JSON report generated!" + RESET)
-    print(GREEN + "[+] HTML report generated!" + RESET)
+    if json_ok:
+        print(GREEN + "\n[+] JSON report generated!" + RESET)
 
-    webbrowser.open(REPORT_HTML)
+    if html_ok:
+        print(GREEN + "[+] HTML report generated!" + RESET)
+        webbrowser.open(REPORT_HTML)
 
 
 # ==========================================
@@ -449,7 +610,7 @@ def main():
             CYAN
             + """
     [01] Username Footprint Hunter
-    [02] Instagram Profile Reference
+    [02] Public Profile Reference
     [03] Authorized Contact Auditor
     [04] Image Metadata Analyzer
     [05] Personal Privacy Auditor
